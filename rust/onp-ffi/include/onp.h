@@ -162,7 +162,8 @@ ONP_API int32_t onp_session_create_handshake_syn(
  *
  * Returns:
  *   ONP_OK on success
- *   ONP_ERR_BUFFER_TOO_SMALL if out_capacity is insufficient
+ *   ONP_ERR_BUFFER_TOO_SMALL if out_capacity is insufficient (out_len receives required bytes;
+ *     the session is unchanged, so the call can be retried)
  *   ONP_ERR_NULL_PTR if any required pointer is NULL
  *   ONP_ERR_FRAME_CORRUPT if frame header is invalid
  *   ONP_ERR_CRYPTO_FAILED if key exchange or derivation fails
@@ -246,7 +247,8 @@ ONP_API int32_t onp_session_encrypt(
  *
  * Returns:
  *   ONP_OK on success
- *   ONP_ERR_BUFFER_TOO_SMALL if out_capacity is insufficient (out_len receives needed bytes)
+ *   ONP_ERR_BUFFER_TOO_SMALL if out_capacity is insufficient (out_len receives needed bytes;
+ *     the session is unchanged, so the call can be retried)
  *   ONP_ERR_REPLAY_DETECTED if packet was replayed or falls behind sliding window
  *   ONP_ERR_CRYPTO_FAILED if ciphertext or MAC tag is tampered/corrupted
  *   ONP_ERR_UNKNOWN_OPCODE if physical opcode does not map to a known logical opcode

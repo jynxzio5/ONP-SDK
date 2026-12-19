@@ -12,7 +12,7 @@ use onp_core::constants::{
     ENVELOPE_HEADER_SIZE, MAC_TAG_SIZE, MAX_FRAME_PAYLOAD_SIZE, NONCE_SIZE, PROTOCOL_VERSION,
 };
 use onp_core::errors::OnpError;
-use onp_core::{LogicalOpcode, OnpSession};
+use onp_core::{EnvelopeHeader, HandshakeAck, LogicalOpcode, OnpSession};
 
 // Status and Error Codes
 pub const ONP_OK: i32 = 0;
@@ -140,7 +140,8 @@ pub extern "C" fn onp_session_create_handshake_syn(
 /// SERVER STEP 2: Processes incoming HANDSHAKE_SYN from client and generates HANDSHAKE_ACK.
 ///
 /// If out_ack is NULL or out_capacity is too small, writes the required length to *out_len
-/// and returns ONP_ERR_BUFFER_TOO_SMALL.
+/// and returns ONP_ERR_BUFFER_TOO_SMALL. The session is left unchanged, so the call can be
+/// retried with a larger buffer.
 #[no_mangle]
 pub extern "C" fn onp_session_process_handshake_syn(
     session: *mut OnpSession,
@@ -154,6 +155,13 @@ pub extern "C" fn onp_session_process_handshake_syn(
         return ONP_ERR_NULL_PTR;
     }
 
+    // Processing the SYN consumes the ephemeral key, so check the capacity first.
+    let required = ENVELOPE_HEADER_SIZE + HandshakeAck::SIZE;
+    if out_ack.is_null() || out_capacity < required {
+        unsafe { *out_len = required };
+        return ONP_ERR_BUFFER_TOO_SMALL;
+    }
+
     let s = unsafe { &mut *session };
     let syn_slice = unsafe { slice::from_raw_parts(in_syn, in_syn_len) };
 
@@ -161,7 +169,7 @@ pub extern "C" fn onp_session_process_handshake_syn(
         match s.process_handshake_syn(syn_slice) {
             Ok(ack_frame) => {
                 unsafe { *out_len = ack_frame.len() };
-                if out_ack.is_null() || out_capacity < ack_frame.len() {
+                if out_capacity < ack_frame.len() {
                     return ONP_ERR_BUFFER_TOO_SMALL;
                 }
                 unsafe {
@@ -248,11 +256,22 @@ pub extern "C" fn onp_session_encrypt(
     result.unwrap_or(ONP_ERR_GENERIC)
 }
 
+/// Returns the plaintext length of a complete encrypted frame, or None if the frame is
+/// malformed. The length comes from the header, which is not authenticated at this point.
+fn plaintext_len(frame: &[u8]) -> Option<usize> {
+    let payload_len = EnvelopeHeader::decode(frame).ok()?.payload_len as usize;
+    if frame.len() < ENVELOPE_HEADER_SIZE + payload_len {
+        return None;
+    }
+    payload_len.checked_sub(NONCE_SIZE + 2 + MAC_TAG_SIZE)
+}
+
 /// Decrypts an incoming ONP wire frame, checks anti-replay window, and extracts the
 /// application payload and logical opcode.
 ///
 /// If out_buf is NULL or out_capacity is too small, writes the required payload length to *out_len
-/// and returns ONP_ERR_BUFFER_TOO_SMALL without committing sequence progression.
+/// and returns ONP_ERR_BUFFER_TOO_SMALL without committing sequence progression, so the
+/// call can be retried with a larger buffer. The frame has not been authenticated yet.
 #[no_mangle]
 pub extern "C" fn onp_session_decrypt(
     session: *mut OnpSession,
@@ -270,16 +289,23 @@ pub extern "C" fn onp_session_decrypt(
     let s = unsafe { &mut *session };
     let frame_slice = unsafe { slice::from_raw_parts(frame, frame_len) };
 
+    // Decrypting commits the sequence number, so check the capacity first.
+    // Malformed frames fall through so that decrypt_packet reports the exact error.
+    if s.is_established() {
+        if let Some(required) = plaintext_len(frame_slice) {
+            if out_capacity < required || (out_buf.is_null() && required > 0) {
+                unsafe { *out_len = required };
+                return ONP_ERR_BUFFER_TOO_SMALL;
+            }
+        }
+    }
+
     let result = catch_unwind(AssertUnwindSafe(move || {
         match s.decrypt_packet(frame_slice) {
             Ok(packet) => {
                 unsafe {
                     *out_opcode = packet.opcode.as_u16();
                     *out_len = packet.data.len();
-                }
-
-                if out_buf.is_null() || out_capacity < packet.data.len() {
-                    return ONP_ERR_BUFFER_TOO_SMALL;
                 }
 
                 if !packet.data.is_empty() {
@@ -386,5 +412,59 @@ mod tests {
         assert!(out_len > 0);
 
         onp_session_destroy(client);
+    }
+
+    #[test]
+    fn test_ffi_short_buffer_can_be_retried() {
+        let client = onp_session_new_client();
+        let server = onp_session_new_server();
+        let (mut syn, mut ack, mut frame, mut out) = ([0u8; 256], [0u8; 256], [0u8; 256], [0u8; 256]);
+        let (mut syn_len, mut ack_len, mut frame_len, mut out_len) = (0usize, 0usize, 0usize, 0usize);
+        let mut opcode = 0u16;
+
+        assert_eq!(
+            onp_session_create_handshake_syn(client, syn.as_mut_ptr(), syn.len(), &mut syn_len),
+            ONP_OK
+        );
+
+        // Handshake: a short buffer reports the size, and the retry succeeds.
+        assert_eq!(
+            onp_session_process_handshake_syn(server, syn.as_ptr(), syn_len, ptr::null_mut(), 0, &mut ack_len),
+            ONP_ERR_BUFFER_TOO_SMALL
+        );
+        let required = ack_len;
+        assert_eq!(onp_session_is_established(server), 0);
+        assert_eq!(
+            onp_session_process_handshake_syn(server, syn.as_ptr(), syn_len, ack.as_mut_ptr(), required, &mut ack_len),
+            ONP_OK
+        );
+        assert_eq!(ack_len, required);
+        assert_eq!(onp_session_process_handshake_ack(client, ack.as_ptr(), ack_len), ONP_OK);
+
+        // Decrypt: a short buffer reports the size, and the retry succeeds.
+        let payload = b"hello";
+        assert_eq!(
+            onp_session_encrypt(client, 0x0020, payload.as_ptr(), payload.len(), frame.as_mut_ptr(), frame.len(), &mut frame_len),
+            ONP_OK
+        );
+        assert_eq!(
+            onp_session_decrypt(server, frame.as_ptr(), frame_len, &mut opcode, out.as_mut_ptr(), payload.len() - 1, &mut out_len),
+            ONP_ERR_BUFFER_TOO_SMALL
+        );
+        assert_eq!(out_len, payload.len());
+        assert_eq!(
+            onp_session_decrypt(server, frame.as_ptr(), frame_len, &mut opcode, out.as_mut_ptr(), out_len, &mut out_len),
+            ONP_OK
+        );
+        assert_eq!(&out[..out_len], payload);
+
+        // A genuine replay is still rejected.
+        assert_eq!(
+            onp_session_decrypt(server, frame.as_ptr(), frame_len, &mut opcode, out.as_mut_ptr(), out.len(), &mut out_len),
+            ONP_ERR_REPLAY_DETECTED
+        );
+
+        onp_session_destroy(client);
+        onp_session_destroy(server);
     }
 }
