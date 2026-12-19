@@ -12,96 +12,74 @@ npm install @opela-team/onp
 
 ## Usage Guide
 
-### 1. Connecting via WebSocket
+### 1. Connecting a Client
 
-The `OnpWebSocketClient` manages the full connection lifecycle, including automated Curve25519 handshakes, frame encoding, and exponential backoff reconnection:
+`connectOnp` opens a TCP connection, completes the handshake, and resolves with an `OnpSocket`:
 
 ```typescript
-import { OnpWebSocketClient } from '@opela-team/onp';
+import { connectOnp, LogicalOpcode } from '@opela-team/onp';
 
-const client = new OnpWebSocketClient({
-  url: 'wss://example.com/ws',
-  autoConnect: true,
-  heartbeatIntervalMs: 30000,
-  maxReconnectDelayMs: 15000,
-});
+async function main() {
+  const socket = await connectOnp('127.0.0.1', 9095);
 
-// Fired once the cryptographic handshake completes
-client.on('connection_ready', () => {
-  console.log('ONP secure connection established.');
-
-  // Transmit real-time event
-  client.send('user_presence', {
-    status: 'online',
-    timestamp: Date.now(),
+  socket.on('packet', (packet) => {
+    console.log('Received:', LogicalOpcode[packet.opcode], packet.data.toString());
   });
-});
+  socket.on('error', (err) => console.error('Connection error:', err));
+  socket.on('close', () => console.log('Connection closed.'));
 
-// Handle incoming messages by event name
-client.on('chat_message', (payload) => {
-  console.log('Decrypted chat payload:', payload);
-});
-
-// Handle disconnects
-client.on('disconnect', () => {
-  console.log('Connection dropped. Client will auto-reconnect.');
-});
-```
-
----
-
-### 2. Correlated Request / Response
-
-When your application requires a direct response to a command (like an RPC call or game query), use `client.request()`:
-
-```typescript
-async function fetchGameStatus(appId: string) {
-  try {
-    // Automatically injects a unique _requestId and awaits the correlated response:
-    const result = await client.request('check_game_status', { appId }, 5000);
-    console.log('Game status:', result);
-  } catch (error) {
-    console.error('Request timed out or failed:', error);
-  }
+  socket.sendPacket(LogicalOpcode.SysPing, Buffer.from('hello'));
 }
+
+main().catch(console.error);
+```
+
+Payloads are raw bytes. To send objects, serialize them yourself, for example with `Buffer.from(JSON.stringify(value))`.
+
+---
+
+### 2. Running a Server
+
+`createOnpServer` returns a Node.js `net.Server`. The callback runs once for each client that completes the handshake:
+
+```typescript
+import { createOnpServer, LogicalOpcode } from '@opela-team/onp';
+
+const server = createOnpServer((socket) => {
+  socket.on('packet', (packet) => {
+    if (packet.opcode === LogicalOpcode.SysPing) {
+      socket.sendPacket(LogicalOpcode.SysPong, packet.data);
+    }
+  });
+  socket.on('error', (err) => console.error('Connection error:', err));
+});
+
+server.listen(9095, '127.0.0.1');
 ```
 
 ---
 
-### 3. Node.js WebSocket Server Implementation
+### 3. Using Another Transport
 
-To accept ONP connections in a Node.js backend using the standard `ws` package:
+`OnpSession` performs the handshake and encryption without any networking. Use it to carry ONP frames over another transport, such as WebSocket binary messages:
 
-```javascript
-const { WebSocketServer } = require('ws');
-const { OnpServerSession, Flags } = require('@jynxzio5/onp');
+```typescript
+import { LogicalOpcode, OnpSession } from '@opela-team/onp';
 
-const wss = new WebSocketServer({ port: 8765 });
+const client = new OnpSession('client');
+const server = new OnpSession('server');
 
-wss.on('connection', (ws) => {
-  let session = null;
+// Send each returned frame to the other side with your own transport.
+const syn = client.createHandshakeSyn();
+const ack = server.processHandshakeSyn(syn);
+client.processHandshakeAck(ack);
 
-  ws.on('message', (rawBytes) => {
-    // 1. Detect Handshake SYN
-    if ((rawBytes[3] & Flags.HANDSHAKE_SYN) && !session) {
-      session = new OnpServerSession();
-      const ackFrame = session.processHandshakeSyn(rawBytes);
-      ws.send(ackFrame);
-      return;
-    }
+const frame = client.encryptPacket(LogicalOpcode.RpcCall, Buffer.from('request'));
+const packet = server.decryptPacket(frame);
+console.log(packet.data.toString());
 
-    // 2. Decrypt active encrypted frames
-    if (session && (rawBytes[3] & Flags.ENCRYPTED)) {
-      const { opcode, data } = session.decrypt(rawBytes);
-      const json = JSON.parse(new TextDecoder().decode(data));
-      console.log(`Received opcode 0x${opcode.toString(16)}:`, json);
-    }
-  });
-
-  ws.on('close', () => {
-    if (session) {
-      session.destroy(); // Zeroize keys
-    }
-  });
-});
+client.destroy();
+server.destroy();
 ```
+
+The SDK does not include a WebSocket client, automatic reconnection, or request/response matching.

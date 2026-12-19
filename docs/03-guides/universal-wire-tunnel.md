@@ -1,5 +1,7 @@
 # Universal ONP Wire Tunnel
 
+> **Status: planned.** This page describes a design. The SDKs do not implement the tunnel yet.
+
 ## Overview
 
 The Universal ONP Wire Tunnel allows applications to execute standard HTTP/REST requests (including `GET`, `POST`, `PUT`, headers, and file streams) over an encrypted ONP binary WebSocket connection.
@@ -70,35 +72,6 @@ The server responds with opcode `ONP_TUNNEL_RESPONSE` (`0x0081`):
   "data": {
     "appId": "480",
     "status": "ready"
-  }
-}
-```
-
----
-
-## 4. Code Example
-
-```typescript
-import { OnpWebSocketClient } from '@opela-team/onp';
-
-const client = new OnpWebSocketClient({ url: 'wss://example.com/ws' });
-
-async function executeSecureFetch() {
-  try {
-    const res = await client.tunnelRequest(
-      'POST',
-      'https://internal-api.example.com/v1/telemetry',
-      {
-        headers: { 'Content-Type': 'application/json' },
-        body: { event: 'level_complete', score: 12500 }
-      },
-      10000 // Timeout in ms
-    );
-
-    console.log('HTTP Status Code:', res.status);
-    console.log('Returned Data:', res.data);
-  } catch (error) {
-    console.error('Tunnel request failed:', error);
   }
 }
 ```
