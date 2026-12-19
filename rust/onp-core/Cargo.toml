@@ -18,3 +18,11 @@ bytes = "1.5"
 
 [dev-dependencies]
 tokio = { version = "1.36", features = ["full"] }
+criterion = "0.5"
+
+[lib]
+bench = false
+
+[[bench]]
+name = "protocol"
+harness = false
