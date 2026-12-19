@@ -80,7 +80,7 @@ Every encrypted packet carries a 96-bit monotonic sequence counter validated aga
 - Packets jumping out of the sliding window are immediately dropped, preventing state-exhaustion and replay denial-of-service vectors.
 
 ### 5. Universal Wire Tunnel
-ONP provides an integrated Wire Tunnel interface that transparently encapsulates standard HTTP/REST requests inside encrypted binary WebSocket or TCP frames. APIs, manifest delivery endpoints, and configuration fetches execute through the encrypted stream without exposing URLs, query parameters, or target hostnames to intermediate network hops.
+*Planned, not yet implemented in the SDKs.* The Wire Tunnel is a design for carrying standard HTTP/REST requests inside encrypted ONP frames, so that URLs and query parameters are not exposed to intermediate network hops. See the [design](docs/03-guides/universal-wire-tunnel.md).
 
 ---
 
@@ -180,33 +180,30 @@ Install the official client/server SDK from the public npm registry:
 npm install @opela-team/onp
 ```
 
-### WebSocket Client Example
+### TCP Client and Server Example
 
 ```typescript
-import { OnpWebSocketClient } from '@opela-team/onp';
+import { connectOnp, createOnpServer, LogicalOpcode } from '@opela-team/onp';
 
-const client = new OnpWebSocketClient({
-  url: 'wss://example.com/ws',
-  autoConnect: true,
+const server = createOnpServer((socket) => {
+  socket.on('error', (err) => console.error('Connection error:', err));
+  socket.on('packet', (packet) => {
+    if (packet.opcode === LogicalOpcode.SysPing) {
+      socket.sendPacket(LogicalOpcode.SysPong, packet.data);
+    }
+  });
 });
 
-client.on('connection_ready', async () => {
-  console.log('ONP session established with verified host identity.');
+server.listen(9095, '127.0.0.1', async () => {
+  const client = await connectOnp('127.0.0.1', 9095);
+  client.on('error', (err) => console.error('Connection error:', err));
+  client.on('packet', (packet) => {
+    console.log('Received:', LogicalOpcode[packet.opcode], packet.data.toString());
+    client.close();
+    server.close();
+  });
 
-  // 1. Send encrypted real-time event
-  client.send('user_presence', { status: 'online', channel: 'lobby' });
-
-  // 2. Correlated Request / Response
-  const response = await client.request('check_game_update', { appId: '480' }, 5000);
-  console.log('Response:', response);
-
-  // 3. Universal Wire Tunnel (REST over encrypted binary WebSocket)
-  const tunnelRes = await client.tunnelRequest('GET', 'https://api.internal/v1/config');
-  console.log('Tunnel Data:', tunnelRes.data);
-});
-
-client.on('direct_message', (payload) => {
-  console.log('Received decrypted message:', payload);
+  client.sendPacket(LogicalOpcode.SysPing, Buffer.from('hello'));
 });
 ```
 
@@ -241,12 +238,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 3. Encrypt payload with polymorphic opcode
     let payload = b"Hello from Rust ONP Core";
-    let encrypted_frame = client.encrypt(LogicalOpcode::DataStream, payload)?;
+    let encrypted_frame = client.encrypt_packet(LogicalOpcode::LobbyJoin, payload)?;
 
     // 4. Decrypt and verify payload
-    let (opcode, decrypted_bytes) = server.decrypt(&encrypted_frame)?;
-    println!("Resolved Opcode: {:?}", opcode);
-    println!("Decrypted String: {}", String::from_utf8_lossy(&decrypted_bytes));
+    let packet = server.decrypt_packet(&encrypted_frame)?;
+    println!("Resolved Opcode: {:?}", packet.opcode);
+    println!("Decrypted String: {}", String::from_utf8_lossy(&packet.data));
 
     Ok(())
 }
