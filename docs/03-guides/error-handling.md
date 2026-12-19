@@ -22,24 +22,24 @@ When a peer detects a fatal protocol violation, it transmits an unencrypted or e
 
 ---
 
-## 2. Automatic Reconnection & Exponential Backoff
+## 2. Reconnecting with Exponential Backoff
 
-The TypeScript `OnpWebSocketClient` implements jittered exponential backoff for disconnects:
+The TypeScript SDK does not reconnect or queue messages automatically. Each connection needs a new handshake, so call `connectOnp` again:
 
 ```typescript
-const client = new OnpWebSocketClient({
-  url: 'wss://example.com/ws',
-  maxReconnectDelayMs: 15000, // Maximum ceiling for delay
-});
+import { connectOnp, OnpSocket } from '@opela-team/onp';
 
-client.on('error', (err) => {
-  console.error('[ONP Error]:', err);
-});
-
-client.on('disconnect', () => {
-  console.warn('Socket closed. Queued messages will automatically flush upon reconnection.');
-});
+async function connectWithRetry(host: string, port: number, attempts = 5): Promise<OnpSocket> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await connectOnp(host, port);
+    } catch (err) {
+      if (attempt >= attempts) throw err;
+      const ceiling = Math.min(15000, 500 * 2 ** attempt);
+      await new Promise((resolve) => setTimeout(resolve, Math.random() * ceiling));
+    }
+  }
+}
 ```
 
-- While disconnected, calls to `client.send()` buffer messages in an internal FIFO queue.
-- Once the new handshake completes and keys are derived, all queued messages are encrypted with the **new session key** and transmitted in sequence.
+Attach an `error` listener to each `OnpSocket` so that you see connection errors.

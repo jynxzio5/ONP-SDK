@@ -72,7 +72,7 @@ Every ONP packet is serialized as a contiguous binary sequence without memory al
 | **Magic** | 2 Bytes | ASCII `ON` (`0x4F4E`) | Protocol identifier. Stream resets if invalid. |
 | **Version** | 1 Byte | `0x01` | Protocol major version. |
 | **Flags** | 1 Byte | Bitfield | Control bits (see §3.2). |
-| **Payload Length** | 4 Bytes | uint32 (LE) | Size of `Ciphertext` + 16 (MAC Tag length). |
+| **Payload Length** | 4 Bytes | uint32 (LE) | Number of bytes after the 8-byte envelope. For encrypted frames: 12 (Nonce) + `Ciphertext` + 16 (MAC Tag). |
 | **Nonce / Sequence** | 12 Bytes | Binary | Unique 96-bit IV. High 32-bit = epoch, Low 64-bit = counter. |
 | **Ciphertext** | N Bytes | Encrypted | Polymorphic Opcode (2B LE) followed by Application Data. |
 | **MAC Tag** | 16 Bytes | Binary | ChaCha20-Poly1305 authentication tag. |

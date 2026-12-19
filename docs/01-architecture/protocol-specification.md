@@ -40,7 +40,7 @@ Every ONP frame is serialized as a packed contiguous byte sequence without memor
 | **Magic** | `0x00` | 2 | `[u8; 2]` | Fixed ASCII value `ON` (`0x4F`, `0x4E`). Frames with mismatched magic are dropped immediately without processing. |
 | **Version** | `0x02` | 1 | `u8` | Protocol version (`0x01`). Prevents cross-version decoding collisions. |
 | **Flags** | `0x03` | 1 | `u8` (Bitmask) | Bitfield controlling frame processing semantics. |
-| **Payload Length** | `0x04` | 4 | `u32` (LE) | Little-endian integer indicating length of subsequent ciphertext (excluding 16-byte MAC tag). |
+| **Payload Length** | `0x04` | 4 | `u32` (LE) | Little-endian integer giving the number of bytes after the 8-byte envelope. For encrypted frames this covers the nonce, ciphertext, and MAC tag. |
 | **Nonce** | `0x08` | 12 | `[u8; 12]` | 96-bit monotonic sequence identifier used for ChaCha20-Poly1305 AEAD and replay window validation. |
 | **Ciphertext** | `0x14` | Variable ($N$) | `[u8; N]` | Authenticated encrypted body. First 2 bytes are the encrypted polymorphic rolling opcode; remainder is application data. |
 | **Poly1305 Tag** | $0x14 + N$ | 16 | `[u8; 16]` | Authenticator tag over Additional Authenticated Data (AAD) + Ciphertext. |
@@ -53,8 +53,8 @@ Every ONP frame is serialized as a packed contiguous byte sequence without memor
 pub mod flags {
     pub const HANDSHAKE_SYN: u8 = 0x01; // Client initiating ephemeral key exchange
     pub const HANDSHAKE_ACK: u8 = 0x02; // Server acknowledging handshake with server public key
-    pub const ENCRYPTED: u8     = 0x04; // Payload is encrypted with session key
-    pub const COMPRESSED: u8    = 0x08; // Payload is compressed (Zstandard)
+    pub const COMPRESSED: u8    = 0x04; // Payload is compressed (Zstandard)
+    pub const ENCRYPTED: u8     = 0x08; // Payload is encrypted with session key
     pub const HEARTBEAT: u8     = 0x10; // Ping / Pong keepalive frame
     pub const ERROR: u8         = 0x20; // Protocol error response
     pub const TERMINATE: u8     = 0x80; // Graceful connection teardown notification
