@@ -4,12 +4,15 @@ use chacha20poly1305::{
     aead::{Aead, KeyInit, Payload},
     ChaCha20Poly1305, Key, Nonce,
 };
+use ed25519_dalek::SigningKey;
 use hkdf::Hkdf;
 use rand::rngs::OsRng;
+use rand::RngCore;
 use sha2::Sha256;
 use x25519_dalek::{EphemeralSecret, PublicKey};
 
-use crate::constants::{HANDSHAKE_NONCE_SIZE, NONCE_SIZE, PUBLIC_KEY_SIZE};
+use crate::constants::{HANDSHAKE_NONCE_SIZE, HOST_KEY_SIZE, NONCE_SIZE, PUBLIC_KEY_SIZE};
+use crate::packet::{HandshakeAck, HandshakeSyn};
 use crate::errors::{OnpError, OnpResult};
 
 /// Ephemeral key exchange bundle holding the local secret and public key.
@@ -39,6 +42,39 @@ impl KeyExchange {
         let shared = secret.diffie_hellman(&peer_public);
         Ok(*shared.as_bytes())
     }
+}
+
+/// Long-term Ed25519 server identity. Keep `secret` on the server and give `public` to clients.
+#[derive(Clone)]
+pub struct HostKeyPair {
+    pub secret: [u8; HOST_KEY_SIZE],
+    pub public: [u8; HOST_KEY_SIZE],
+}
+
+impl HostKeyPair {
+    /// Generates a new host key from the system CSPRNG.
+    pub fn generate() -> Self {
+        let mut secret = [0u8; HOST_KEY_SIZE];
+        OsRng.fill_bytes(&mut secret);
+        Self::from_secret(secret)
+    }
+
+    /// Rebuilds the key pair from a stored 32-byte secret.
+    pub fn from_secret(secret: [u8; HOST_KEY_SIZE]) -> Self {
+        let public = SigningKey::from_bytes(&secret).verifying_key().to_bytes();
+        Self { secret, public }
+    }
+}
+
+/// Builds the bytes signed by the host key: ClientPub || ClientNonce || ServerPub || ServerNonce.
+pub(crate) fn handshake_transcript(
+    syn: &HandshakeSyn,
+    ack: &HandshakeAck,
+) -> [u8; HandshakeSyn::SIZE + HandshakeAck::SIZE] {
+    let mut transcript = [0u8; HandshakeSyn::SIZE + HandshakeAck::SIZE];
+    transcript[..HandshakeSyn::SIZE].copy_from_slice(&syn.encode());
+    transcript[HandshakeSyn::SIZE..].copy_from_slice(&ack.encode());
+    transcript
 }
 
 /// Derived 32-byte cryptographic keys and opcode permutation seed for an ONP session.

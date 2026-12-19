@@ -5,7 +5,7 @@
 <h1 align="center">Opela Nexus Protocol (ONP)</h1>
 
 <p align="center">
-  <strong>Next-Generation Zero-Knowledge Polymorphic Binary Transport Protocol</strong>
+  <strong>Encrypted Binary Transport Protocol for Rust, Node.js, and C</strong>
 </p>
 
 <p align="center">
@@ -19,121 +19,46 @@
 
 ---
 
-## Documentation Index
-
-Comprehensive technical guides and RFC specifications are available in the [`docs/`](docs/) directory:
-
-- [Protocol Specification (RFC v1.0.0)](docs/01-architecture/protocol-specification.md)
-- [Cryptographic Handshake & Key Derivation](docs/01-architecture/handshake-flow.md)
-- [Session State Machine & Memory Zeroization](docs/01-architecture/state-machine.md)
-- [Threat Model & DPI Defense](docs/02-security-and-crypto/threat-model.md)
-- [Cryptographic Primitives Reference](docs/02-security-and-crypto/cryptographic-primitives.md)
-- [Polymorphic Rolling Opcodes Guide](docs/02-security-and-crypto/polymorphic-opcodes.md)
-- [Anti-Replay Sliding Window Filter](docs/02-security-and-crypto/anti-replay-window.md)
-- [ONP vs. HTTPS: Security & Trade-Offs](docs/02-security-and-crypto/onp-vs-https.md)
-- [C and C++ Integration Guide](docs/03-guides/cpp-integration.md)
-- [Mobile Integration Guide (Android, iOS, Flutter, React Native)](docs/03-guides/mobile-integration.md)
-- [Rust Integration Guide](docs/03-guides/getting-started-rust.md)
-- [TypeScript & JavaScript Guide](docs/03-guides/getting-started-typescript.md)
-- [Python Integration Guide](docs/03-guides/python-integration.md)
-- [C# / .NET & Unity Guide](docs/03-guides/csharp-dotnet.md)
-- [Go Integration Guide](docs/03-guides/golang-integration.md)
-- [Multi-Platform Deployment Guide](docs/03-guides/platforms.md)
-- [Universal ONP Wire Tunnel Guide](docs/03-guides/universal-wire-tunnel.md)
-- [Error Handling & Resilience](docs/03-guides/error-handling.md)
-- [Performance & Overhead Benchmarks](docs/04-benchmarks/performance-comparison.md)
-- [Frequently Asked Questions (FAQ)](docs/05-faq.md)
-
----
-
 ## Overview
 
-Opela Nexus Protocol (ONP) is a high-throughput, low-latency, zero-knowledge binary communication protocol designed to eliminate the metadata leakage, performance overhead, and predictable attack surface of standard application-layer protocols such as HTTP/REST, GraphQL, and plaintext WebSockets.
+Opela Nexus Protocol (ONP) is a compact, encrypted binary protocol for client and server applications such as game launchers, multiplayer backends, desktop apps, and internal services. It runs over TCP, and the session API can carry its frames over other transports.
 
-Modern internet traffic is vulnerable to Deep Packet Inspection (DPI), heuristic traffic shaping, stateful firewall interception, and MITM analysis because traditional protocols transmit predictable plaintext headers (such as `Host`, `User-Agent`, and `Authorization`), static API endpoints, and recognizable JSON schemas.
+- **Encrypted**: every packet is sealed with ChaCha20-Poly1305 using fresh keys for each session.
+- **Compact**: 38 bytes of overhead per packet.
+- **Server verification**: clients can pin the server's Ed25519 public key to block interception.
+- **Replay protection**: repeated packets are rejected.
+- **Per-session opcodes**: command identifiers are encrypted and also change with every session.
 
-ONP replaces human-readable text and static endpoints with an ultra-compact 8-byte binary envelope, ephemeral Curve25519 (X25519) key agreements, hardware-accelerated ChaCha20-Poly1305 authenticated encryption, and dynamically mutating polymorphic rolling opcodes. Beyond the initial framing envelope, every byte transmitted over the wire is indistinguishable from cryptographic pseudorandom noise.
+> **Pin a host key on untrusted networks.** Without one, traffic is encrypted but the server is not authenticated, so an active attacker can intercept the connection. See [Verifying the Server](docs/03-guides/server-verification.md).
 
----
-
-## Core Pillars & Architectural Principles
-
-### 1. Zero Text on the Wire
-Traditional web requests spend between 400 and 1,200 bytes transmitting ASCII metadata before any payload bytes are transferred. ONP completely eliminates ASCII serialization over the wire. All control metadata is packed into fixed-size numeric bitfields, reducing protocol framing overhead by over 95%.
-
-### 2. Polymorphic Rolling Opcodes
-Network monitoring appliances, firewalls, and reverse-engineers rely on static command identifiers to fingerprint actions (such as identifying login requests, download triggers, or game state updates). 
-
-ONP neutralizes this vector via cryptographically seeded opcode permutation:
-- During the cryptographic handshake, an ephemeral 32-byte Opcode Seed is derived.
-- Logical application opcodes (e.g., `DATA_STREAM`, `DOWNLOAD_MANIFEST`, `GAME_UPDATE`) are passed through an HMAC-SHA256 deterministic shuffle function.
-- The resulting physical wire opcode changes on every single connection. An attacker inspecting two identical actions across two sessions observes completely unrelated numeric values.
-
-### 3. Ephemeral Forward Secrecy & Mutual Verification
-- **Perfect Forward Secrecy (PFS)**: Each session generates dynamic Curve25519 keypairs in RAM. Master secrets are derived via HKDF-SHA256 and never written to disk.
-- **Ed25519 Host Key Verification**: During the connection handshake, the server signs a 96-byte transcript `[ClientPub || ClientNonce || ServerPub || ServerNonce]` using its private host identity key. The client verifies this signature before session keys are active, rendering Man-in-the-Middle (MitM) proxies, TLS splitters, and spoofed endpoints immediately non-functional.
-- **Memory Zeroization**: Calling session teardown explicitly scrubs ephemeral keys and state vectors from memory, preventing memory-dump recovery.
-
-### 4. Anti-Replay Sliding Window
-Every encrypted packet carries a 96-bit monotonic sequence counter validated against a 64-bit sliding window filter:
-- Duplicated or replayed packets are rejected at the lowest network layer in O(1) CPU time.
-- Packets jumping out of the sliding window are immediately dropped, preventing state-exhaustion and replay denial-of-service vectors.
-
-### 5. Universal Wire Tunnel
-*Planned, not yet implemented in the SDKs.* The Wire Tunnel is a design for carrying standard HTTP/REST requests inside encrypted ONP frames, so that URLs and query parameters are not exposed to intermediate network hops. See the [design](docs/03-guides/universal-wire-tunnel.md).
+ONP has not had an independent security audit.
 
 ---
 
-## Supported Projects & Use Cases
+## Supported Languages
 
-ONP is designed for applications requiring high-throughput binary transmission, wire-level confidentiality, and immunity to network throttling:
-
-- **Game Launchers & Distribution Clients**: Fast, secure delivery of manifests, differential update payloads, and authentication tokens without exposing backend storage origins or content pipelines.
-- **Real-Time Multiplayer & Engine Networking**: Low-latency binary input replication, player state synchronization, and lobby management for game engines (Unreal Engine, Unity, Godot, Bevy).
-- **Private Peer-to-Peer & Mesh Overlays**: Encrypted node-to-node relay systems and decentralized service discovery where ISP observation must be prevented.
-- **Desktop Companion & System Applications**: Tauri, Electron, and native desktop clients requiring tamper-proof IPC or telemetry conduits to remote backend clusters.
-- **Protected Microservice & Daemon Communication**: High-throughput headless daemons (Node.js / Rust / Go) exchanging structured binary messages across untrusted networks.
-- **Bypass & Censorship-Resistant Proxies**: Wire-level obfuscation allowing traffic to pass through restrictive enterprise firewalls, educational filters, and state-level DPI gateways.
-
----
-
-## Supported Platforms & Environments
-
-ONP has zero native C/C++ compilation requirements and runs across all major operating systems, embedded architectures, and execution runtimes:
-
-### Operating Systems
-- **Windows**: Windows 10, Windows 11, Windows Server (x86_64, ARM64)
-- **Linux**: Ubuntu, Debian, Fedora, Arch, Alpine, CentOS, RHEL (x86_64, aarch64, musl, glibc)
-- **macOS**: Apple Silicon (M1/M2/M3/M4) and Intel (x86_64)
-- **Mobile**: Android and iOS (via WebView runtime or compiled Rust FFI static/dynamic libraries)
-
-### Web & Embedded Runtimes
-- **Desktop Frameworks**: Tauri (WebView2 on Windows, WebKitGTK on Linux, WKWebView on macOS), Electron, Wails
-- **Web Browsers**: Google Chrome, Mozilla Firefox, Apple Safari, Microsoft Edge, Opera, Brave
-- **Server Runtimes**: Node.js (18.x, 20.x, 22.x, 24.x), Bun (1.0+), Deno (1.30+)
-
----
-
-## Supported Languages & Implementations
-
-| Language | Package / Module | Primary Capabilities |
+| Language | Package / Module | What it provides |
 | :--- | :--- | :--- |
-| **Rust** | [`rust/onp-core`](rust/onp-core/)<br>[`rust/onp-transport`](rust/onp-transport/) | High-performance zero-copy deserialization (`bytes`), Tokio async networking, polymorphic opcode engine, ChaCha20-Poly1305. |
-| **TypeScript / JavaScript** | [`typescript/`](typescript/) | Pure WebCrypto & Noble ciphers, zero external C++ bindings, universal isomorphic support across Node.js, WebViews, and browsers. |
-| **C / C++** | [`rust/onp-ffi`](rust/onp-ffi/)<br>[`include/onp.h`](rust/onp-ffi/include/onp.h) | Stable C-ABI dynamic (`.dll`/`.so`/`.dylib`) and static (`.lib`/`.a`) libraries for Unreal Engine, custom game engines, and native servers. |
-| **Mobile (Android & iOS)** | [`docs/03-guides/mobile-integration.md`](docs/03-guides/mobile-integration.md) | Kotlin/JNI on Android, Swift/XCFramework on iOS, Flutter Dart FFI, and React Native. |
-| **Python** | [`docs/03-guides/python-integration.md`](docs/03-guides/python-integration.md) | Standard library `ctypes` bindings and `asyncio` networking with native performance. |
-| **C# (.NET) / Unity** | [`docs/03-guides/csharp-dotnet.md`](docs/03-guides/csharp-dotnet.md) | P/Invoke `DllImport`, memory pinning, and Unity game engine client integration. |
-| **Go** | [`docs/03-guides/golang-integration.md`](docs/03-guides/golang-integration.md) | Cgo bindings with zero-copy buffer passing and `net.Conn` streaming sockets. |
+| **Rust** | [`rust/onp-core`](rust/onp-core/), [`rust/onp-transport`](rust/onp-transport/) | Protocol core and Tokio TCP transport |
+| **TypeScript / JavaScript** | [`typescript/`](typescript/) ([`@opela-team/onp`](https://www.npmjs.com/package/@opela-team/onp)) | Session API and TCP client and server for Node.js |
+| **C / C++** | [`rust/onp-ffi`](rust/onp-ffi/), [`onp.h`](rust/onp-ffi/include/onp.h) | Dynamic and static library with a C interface |
+
+Other languages can call the C library. There are guides for [Python](docs/03-guides/python-integration.md), [C# and Unity](docs/03-guides/csharp-dotnet.md), [Go](docs/03-guides/golang-integration.md), and [mobile apps](docs/03-guides/mobile-integration.md).
+
+**Platforms:** CI tests the Rust and C libraries on Linux and Windows, and the TypeScript SDK on Node.js 20, 22, and 24. See the [platform guide](docs/03-guides/platforms.md) for other build targets.
+
+**Browsers:** the TypeScript SDK uses Node.js networking and crypto modules, so it does not run in browsers or WebViews. In Electron, use it from the main process.
 
 ---
 
-## Architecture & Modules
+## How It Works
 
-- **Core Protocol Engine ([`rust/onp-core`](rust/onp-core/))**: High-throughput binary framing, ChaCha20-Poly1305 AEAD, X25519 ECDH, and seed-derived polymorphic opcode permutation.
-- **Async Network Transport ([`rust/onp-transport`](rust/onp-transport/))**: Tokio-based asynchronous TCP framing, codec encoders/decoders, and state machines.
-- **C-ABI Native FFI ([`rust/onp-ffi`](rust/onp-ffi/))**: C99 and C++ compatible dynamic (`.dll`/`.so`/`.dylib`) and static (`.lib`/`.a`) libraries for Unreal Engine, Unity, custom game engines, and mobile runtimes.
-- **TypeScript / JavaScript SDK ([`typescript/`](typescript/))**: Published as [`@opela-team/onp`](https://www.npmjs.com/package/@opela-team/onp) on npm for Node.js, WebViews (Tauri, Electron), and browsers.
+1. **Handshake**: both sides exchange temporary X25519 public keys and random nonces in one round trip. If the server has a host key, it signs the exchange, and a client with the matching pinned key verifies it.
+2. **Key derivation**: HKDF-SHA256 turns the shared secret into one key per direction and an opcode seed. The temporary keys are discarded, which gives forward secrecy.
+3. **Encryption**: each packet's opcode and payload are encrypted. The 8-byte envelope stays readable but is authenticated, so tampering is detected.
+4. **Replay check**: each packet has a 64-bit sequence number, checked against a 64-packet sliding window.
+
+The envelope starts with a fixed `ON` marker and shows the packet length, so ONP traffic can be recognized even though its contents are hidden.
 
 ---
 
@@ -180,10 +105,14 @@ Install the official client/server SDK from the public npm registry:
 npm install @opela-team/onp
 ```
 
-### TCP Client and Server Example
+### Client and Server Example
+
+This example creates a host key so that the client can verify the server. In a real application, generate the key pair once, keep the secret key on the server, and ship the public key with the client.
 
 ```typescript
-import { connectOnp, createOnpServer, LogicalOpcode } from '@opela-team/onp';
+import { connectOnp, createOnpServer, generateHostKeyPair, LogicalOpcode } from '@opela-team/onp';
+
+const host = generateHostKeyPair();
 
 const server = createOnpServer((socket) => {
   socket.on('error', (err) => console.error('Connection error:', err));
@@ -192,10 +121,10 @@ const server = createOnpServer((socket) => {
       socket.sendPacket(LogicalOpcode.SysPong, packet.data);
     }
   });
-});
+}, { hostKey: host.secretKey });
 
 server.listen(9095, '127.0.0.1', async () => {
-  const client = await connectOnp('127.0.0.1', 9095);
+  const client = await connectOnp('127.0.0.1', 9095, { pinnedHostKey: host.publicKey });
   client.on('error', (err) => console.error('Connection error:', err));
   client.on('packet', (packet) => {
     console.log('Received:', LogicalOpcode[packet.opcode], packet.data.toString());
@@ -223,13 +152,17 @@ tokio = { version = "1.0", features = ["full"] }
 
 ```rust
 use onp_core::session::OnpSession;
+use onp_core::HostKeyPair;
 use onp_core::constants::LogicalOpcode;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // 1. Initialize client and server sessions
+    // 1. Initialize sessions and let the client verify the server
+    let host = HostKeyPair::generate();
     let mut client = OnpSession::new_client();
     let mut server = OnpSession::new_server();
+    server.set_host_key(&host.secret)?;
+    client.set_pinned_host_key(&host.public)?;
 
     // 2. Execute Ephemeral Curve25519 Handshake
     let syn_frame = client.create_handshake_syn()?;
@@ -298,14 +231,57 @@ See the [C and C++ Integration Guide](docs/03-guides/cpp-integration.md) for ful
 
 ---
 
-## Cryptographic Primitives Reference
+## Cryptographic Primitives
 
-- **Key Agreement**: Curve25519 (X25519 ECDH) per session (RFC 7748)
-- **Host Authentication**: Ed25519 Digital Signatures over 96-byte handshake transcripts (RFC 8032)
-- **Key Derivation**: HKDF-SHA256 (RFC 5869)
-- **Authenticated Encryption**: ChaCha20-Poly1305 AEAD (RFC 8439)
-- **Polymorphic Opcode Mutation**: HMAC-SHA256
-- **Anti-Replay Protection**: 96-bit monotonic nonce sequence with a 64-packet sliding window filter
+| Purpose | Algorithm |
+| :--- | :--- |
+| Key agreement | X25519 (RFC 7748) |
+| Server verification (opt-in) | Ed25519 (RFC 8032) |
+| Key derivation | HKDF-SHA256 (RFC 5869) |
+| Packet encryption | ChaCha20-Poly1305 (RFC 8439) |
+| Opcode mapping | HMAC-SHA256 |
+
+---
+
+## Building and Testing
+
+```bash
+# Rust and C libraries
+cd rust
+cargo test --workspace
+cargo bench -p onp-core --bench protocol
+
+# TypeScript SDK
+cd typescript
+npm ci
+npm test
+```
+
+---
+
+## Documentation
+
+- [Protocol Specification (RFC v1.0.0)](docs/01-architecture/protocol-specification.md)
+- [Cryptographic Handshake & Key Derivation](docs/01-architecture/handshake-flow.md)
+- [Session State Machine & Memory Zeroization](docs/01-architecture/state-machine.md)
+- [Threat Model & DPI Defense](docs/02-security-and-crypto/threat-model.md)
+- [Cryptographic Primitives Reference](docs/02-security-and-crypto/cryptographic-primitives.md)
+- [Polymorphic Rolling Opcodes Guide](docs/02-security-and-crypto/polymorphic-opcodes.md)
+- [Anti-Replay Sliding Window Filter](docs/02-security-and-crypto/anti-replay-window.md)
+- [ONP vs. HTTPS: Security & Trade-Offs](docs/02-security-and-crypto/onp-vs-https.md)
+- [C and C++ Integration Guide](docs/03-guides/cpp-integration.md)
+- [Mobile Integration Guide (Android, iOS, Flutter, React Native)](docs/03-guides/mobile-integration.md)
+- [Rust Integration Guide](docs/03-guides/getting-started-rust.md)
+- [TypeScript & JavaScript Guide](docs/03-guides/getting-started-typescript.md)
+- [Python Integration Guide](docs/03-guides/python-integration.md)
+- [C# / .NET & Unity Guide](docs/03-guides/csharp-dotnet.md)
+- [Go Integration Guide](docs/03-guides/golang-integration.md)
+- [Multi-Platform Deployment Guide](docs/03-guides/platforms.md)
+- [Universal Wire Tunnel Design (planned)](docs/03-guides/universal-wire-tunnel.md)
+- [Verifying the Server](docs/03-guides/server-verification.md)
+- [Error Handling & Resilience](docs/03-guides/error-handling.md)
+- [Performance & Overhead Benchmarks](docs/04-benchmarks/performance-comparison.md)
+- [Frequently Asked Questions (FAQ)](docs/05-faq.md)
 
 ---
 

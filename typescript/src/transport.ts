@@ -7,7 +7,7 @@ import { EventEmitter } from 'events';
 import { ENVELOPE_HEADER_SIZE, LogicalOpcode } from './constants';
 import { EnvelopeHeader } from './framing';
 import { ApplicationPacket } from './packet';
-import { OnpSession } from './session';
+import { OnpSession, SessionOptions } from './session';
 
 export class OnpStreamParser extends EventEmitter {
   private buffer: Buffer = Buffer.alloc(0);
@@ -83,12 +83,18 @@ export class OnpSocket extends EventEmitter {
 }
 
 /**
- * Connects to a remote ONP server and establishes an authenticated session.
+ * Connects to a remote ONP server and establishes an encrypted session.
+ * Pass `pinnedHostKey` to authenticate the server. Without it, an active attacker
+ * can intercept the connection.
  */
-export async function connectOnp(host: string, port: number): Promise<OnpSocket> {
+export async function connectOnp(
+  host: string,
+  port: number,
+  options: SessionOptions = {}
+): Promise<OnpSocket> {
   return new Promise((resolve, reject) => {
+    const session = new OnpSession('client', options);
     const socket = net.createConnection({ host, port });
-    const session = new OnpSession('client');
     const parser = new OnpStreamParser();
 
     socket.once('error', reject);
@@ -132,12 +138,17 @@ export async function connectOnp(host: string, port: number): Promise<OnpSocket>
 
 /**
  * Creates an ONP server that accepts incoming connections and conducts handshakes automatically.
+ * Pass `hostKey` to sign handshakes, so that clients can verify this server.
  */
 export function createOnpServer(
-  onConnection: (socket: OnpSocket) => void
+  onConnection: (socket: OnpSocket) => void,
+  options: SessionOptions = {}
 ): net.Server {
+  // Report invalid options now instead of on the first connection.
+  new OnpSession('server', options).destroy();
+
   const server = net.createServer((socket) => {
-    const session = new OnpSession('server');
+    const session = new OnpSession('server', options);
     const parser = new OnpStreamParser();
 
     // Without a listener, a connection reset during the handshake would be thrown.

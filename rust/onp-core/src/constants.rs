@@ -19,6 +19,12 @@ pub const MAC_TAG_SIZE: usize = 16;
 /// Size of the ephemeral Curve25519 public key in bytes.
 pub const PUBLIC_KEY_SIZE: usize = 32;
 
+/// Size of an Ed25519 host key (secret seed or public key) in bytes.
+pub const HOST_KEY_SIZE: usize = 32;
+
+/// Size of the optional Ed25519 signature appended to HANDSHAKE_ACK.
+pub const HOST_SIGNATURE_SIZE: usize = 64;
+
 /// Size of the handshake salt random token in bytes.
 pub const HANDSHAKE_NONCE_SIZE: usize = 16;
 

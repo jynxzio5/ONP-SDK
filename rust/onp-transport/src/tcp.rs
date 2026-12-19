@@ -6,7 +6,7 @@ use tokio::net::TcpStream;
 use tokio_util::codec::Framed;
 use futures_util::{SinkExt, StreamExt};
 
-use onp_core::constants::LogicalOpcode;
+use onp_core::constants::{LogicalOpcode, HOST_KEY_SIZE};
 use onp_core::errors::{OnpError, OnpResult};
 use onp_core::packet::ApplicationPacket;
 use onp_core::session::OnpSession;
@@ -21,10 +21,22 @@ pub struct OnpTcpConnection {
 
 impl OnpTcpConnection {
     /// Connects to a remote ONP server and completes the cryptographic handshake.
+    ///
+    /// This does not authenticate the server. Use [`Self::connect_verified`] on untrusted networks.
     pub async fn connect(addr: &str) -> OnpResult<Self> {
+        Self::connect_with(addr, OnpSession::new_client()).await
+    }
+
+    /// Connects and requires the server to hold the host key matching `host_public_key`.
+    pub async fn connect_verified(addr: &str, host_public_key: &[u8; HOST_KEY_SIZE]) -> OnpResult<Self> {
+        let mut session = OnpSession::new_client();
+        session.set_pinned_host_key(host_public_key)?;
+        Self::connect_with(addr, session).await
+    }
+
+    async fn connect_with(addr: &str, mut session: OnpSession) -> OnpResult<Self> {
         let stream = TcpStream::connect(addr).await.map_err(OnpError::Io)?;
         let mut framed = Framed::new(stream, OnpCodec::new());
-        let mut session = OnpSession::new_client();
 
         // 1. Send Handshake SYN
         let syn_frame = session.create_handshake_syn()?;
@@ -47,8 +59,18 @@ impl OnpTcpConnection {
 
     /// Accepts an incoming TCP stream on the server and completes the cryptographic handshake.
     pub async fn accept(stream: TcpStream) -> OnpResult<Self> {
-        let mut framed = Framed::new(stream, OnpCodec::new());
+        Self::accept_with(stream, OnpSession::new_server()).await
+    }
+
+    /// Accepts a connection and signs the handshake with the server's host key.
+    pub async fn accept_with_host_key(stream: TcpStream, host_secret_key: &[u8; HOST_KEY_SIZE]) -> OnpResult<Self> {
         let mut session = OnpSession::new_server();
+        session.set_host_key(host_secret_key)?;
+        Self::accept_with(stream, session).await
+    }
+
+    async fn accept_with(stream: TcpStream, mut session: OnpSession) -> OnpResult<Self> {
+        let mut framed = Framed::new(stream, OnpCodec::new());
 
         // 1. Receive Handshake SYN
         let syn_bytes = framed
