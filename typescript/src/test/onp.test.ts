@@ -1,5 +1,7 @@
 import test from 'node:test';
 import * as assert from 'node:assert';
+import * as net from 'node:net';
+import { once } from 'node:events';
 import {
   EnvelopeHeader,
   Flags,
@@ -150,5 +152,54 @@ test('OnpSocket: live TCP client-server round-trip', async () => {
 
   clientSocket.close();
   if (serverSocketReady) serverSocketReady.close();
+  server.close();
+});
+
+test('createOnpServer: survives malformed data before the handshake', { timeout: 5000 }, async () => {
+  const server = createOnpServer(() => {});
+  await new Promise<void>((res) => server.listen(0, '127.0.0.1', () => res()));
+  const port = (server.address() as net.AddressInfo).port;
+
+  const bad = net.connect(port, '127.0.0.1');
+  bad.on('error', () => {});
+  bad.resume();
+  bad.write('GET / HTTP/1.1\r\n\r\n');
+  await once(bad, 'close');
+
+  // The server must still accept a legitimate client.
+  const client = await connectOnp('127.0.0.1', port);
+  assert.strictEqual(client.session.isEstablished(), true);
+  client.close();
+  server.close();
+});
+
+test('OnpSocket: malformed data after the handshake closes only that connection', { timeout: 5000 }, async () => {
+  // No 'error' listener is attached to the server-side socket on purpose.
+  const server = createOnpServer(() => {});
+  await new Promise<void>((res) => server.listen(0, '127.0.0.1', () => res()));
+  const port = (server.address() as net.AddressInfo).port;
+
+  const bad = await connectOnp('127.0.0.1', port);
+  bad.on('error', () => {});
+  const closed = once(bad, 'close');
+  bad.socket.write('this is not an ONP frame');
+  await closed;
+
+  const client = await connectOnp('127.0.0.1', port);
+  assert.strictEqual(client.session.isEstablished(), true);
+  client.close();
+  server.close();
+});
+
+test('connectOnp: rejects when the server replies with malformed data', { timeout: 5000 }, async () => {
+  const server = net.createServer((socket) => {
+    socket.on('error', () => {});
+    socket.resume();
+    socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
+  });
+  await new Promise<void>((res) => server.listen(0, '127.0.0.1', () => res()));
+  const port = (server.address() as net.AddressInfo).port;
+
+  await assert.rejects(connectOnp('127.0.0.1', port), /Invalid protocol magic/);
   server.close();
 });
