@@ -22,6 +22,9 @@ pub enum OnpError {
     #[error("Key exchange failed: {0}")]
     KeyExchangeFailed(String),
 
+    #[error("Host verification failed: {0}")]
+    HostVerificationFailed(&'static str),
+
     #[error("Replay attack detected: sequence number {sequence} was already processed or falls outside the 64-packet window")]
     ReplayDetected { sequence: u64 },
 

@@ -16,6 +16,7 @@ pub mod packet;
 pub mod session;
 
 pub use constants::{flags, LogicalOpcode, PROTOCOL_MAGIC, PROTOCOL_VERSION};
+pub use crypto::HostKeyPair;
 pub use errors::{OnpError, OnpResult};
 pub use framing::{EnvelopeHeader, construct_nonce, extract_sequence};
 pub use opcode::OpcodeTable;
@@ -168,6 +169,83 @@ mod tests {
         let p2 = server.decrypt_packet(&f2).unwrap();
         assert_eq!(p2.opcode, LogicalOpcode::SysPing);
         assert_eq!(p2.data, b"PING_2");
+    }
+
+    fn handshake(client: &mut OnpSession, server: &mut OnpSession) -> OnpResult<()> {
+        let syn = client.create_handshake_syn()?;
+        let ack = server.process_handshake_syn(&syn)?;
+        client.process_handshake_ack(&ack)
+    }
+
+    #[test]
+    fn test_host_key_verification() {
+        let host = HostKeyPair::generate();
+
+        // Matching key succeeds, and traffic flows.
+        let (mut client, mut server) = (OnpSession::new_client(), OnpSession::new_server());
+        client.set_pinned_host_key(&host.public).unwrap();
+        server.set_host_key(&host.secret).unwrap();
+        handshake(&mut client, &mut server).unwrap();
+        let frame = client.encrypt_packet(LogicalOpcode::SysPing, b"ok").unwrap();
+        assert_eq!(server.decrypt_packet(&frame).unwrap().data, b"ok");
+
+        // A server with a different key is rejected.
+        let (mut client, mut server) = (OnpSession::new_client(), OnpSession::new_server());
+        client.set_pinned_host_key(&host.public).unwrap();
+        server.set_host_key(&HostKeyPair::generate().secret).unwrap();
+        assert!(matches!(handshake(&mut client, &mut server), Err(OnpError::HostVerificationFailed(_))));
+        assert!(!client.is_established());
+
+        // An unsigned ACK is rejected, so an attacker cannot strip the signature.
+        let (mut client, mut server) = (OnpSession::new_client(), OnpSession::new_server());
+        client.set_pinned_host_key(&host.public).unwrap();
+        assert!(matches!(handshake(&mut client, &mut server), Err(OnpError::HostVerificationFailed(_))));
+        assert!(!client.is_established());
+
+        // A client without a pinned key still connects to a signing server.
+        let (mut client, mut server) = (OnpSession::new_client(), OnpSession::new_server());
+        server.set_host_key(&host.secret).unwrap();
+        handshake(&mut client, &mut server).unwrap();
+    }
+
+    #[test]
+    fn test_host_key_rejects_relay_and_replayed_ack() {
+        let host = HostKeyPair::generate();
+        let mut client = OnpSession::new_client();
+        client.set_pinned_host_key(&host.public).unwrap();
+        let syn = client.create_handshake_syn().unwrap();
+
+        // A relay gets a genuine signature for its own handshake with the server.
+        let mut relay = OnpSession::new_client();
+        let mut server = OnpSession::new_server();
+        server.set_host_key(&host.secret).unwrap();
+        let relay_syn = relay.create_handshake_syn().unwrap();
+        let genuine = server.process_handshake_syn(&relay_syn).unwrap();
+
+        // Forwarding that ACK fails, because it covers the relay's SYN.
+        assert!(matches!(client.process_handshake_ack(&genuine), Err(OnpError::HostVerificationFailed(_))));
+
+        // Attaching that signature to the relay's own ACK fails too.
+        let mut spoof = OnpSession::new_server();
+        let mut forged = spoof.process_handshake_syn(&syn).unwrap();
+        forged.extend_from_slice(&genuine[genuine.len() - 64..]);
+        forged[4..8].copy_from_slice(&112u32.to_le_bytes());
+        assert!(matches!(client.process_handshake_ack(&forged), Err(OnpError::HostVerificationFailed(_))));
+        assert!(!client.is_established());
+    }
+
+    #[test]
+    fn test_host_signature_vector() {
+        use ed25519_dalek::{Signer, SigningKey};
+        // The TypeScript suite checks the same vector.
+        let transcript: Vec<u8> = (0u8..96).collect();
+        let syn = HandshakeSyn::decode(&transcript[..48]).unwrap();
+        let ack = HandshakeAck::decode(&transcript[48..]).unwrap();
+        let built = crypto::handshake_transcript(&syn, &ack);
+        assert_eq!(&built[..], &transcript[..]);
+        let signature = SigningKey::from_bytes(&[7u8; 32]).sign(&built);
+        let hex: String = signature.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(hex, "0a7dc1c9f653c02d6965919a4869b66d188fc0c01e325b9f0490794020a061bfffd48dfcc3013dd21d64dc3582e84b9a507974360c0b57d218d792ffa5d03509");
     }
 
     #[test]

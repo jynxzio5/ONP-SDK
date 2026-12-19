@@ -9,10 +9,10 @@ use std::ptr;
 use std::slice;
 
 use onp_core::constants::{
-    ENVELOPE_HEADER_SIZE, MAC_TAG_SIZE, MAX_FRAME_PAYLOAD_SIZE, NONCE_SIZE, PROTOCOL_VERSION,
+    ENVELOPE_HEADER_SIZE, HOST_KEY_SIZE, MAC_TAG_SIZE, MAX_FRAME_PAYLOAD_SIZE, NONCE_SIZE, PROTOCOL_VERSION,
 };
 use onp_core::errors::OnpError;
-use onp_core::{EnvelopeHeader, HandshakeAck, LogicalOpcode, OnpSession};
+use onp_core::{EnvelopeHeader, HostKeyPair, LogicalOpcode, OnpSession};
 
 // Status and Error Codes
 pub const ONP_OK: i32 = 0;
@@ -25,6 +25,7 @@ pub const ONP_ERR_UNKNOWN_OPCODE: i32 = -6;
 pub const ONP_ERR_FRAME_CORRUPT: i32 = -7;
 pub const ONP_ERR_SEQUENCE_EXHAUSTED: i32 = -8;
 pub const ONP_ERR_FRAME_TOO_LARGE: i32 = -9;
+pub const ONP_ERR_HOST_VERIFICATION: i32 = -10;
 pub const ONP_ERR_GENERIC: i32 = -99;
 
 fn map_error(err: OnpError) -> i32 {
@@ -33,6 +34,7 @@ fn map_error(err: OnpError) -> i32 {
         OnpError::FrameTooLarge { .. } => ONP_ERR_FRAME_TOO_LARGE,
         OnpError::HandshakeStateError { .. } => ONP_ERR_INVALID_STATE,
         OnpError::AuthenticationFailed | OnpError::KeyExchangeFailed(_) => ONP_ERR_CRYPTO_FAILED,
+        OnpError::HostVerificationFailed(_) => ONP_ERR_HOST_VERIFICATION,
         OnpError::ReplayDetected { .. } => ONP_ERR_REPLAY_DETECTED,
         OnpError::UnknownOpcode(_) => ONP_ERR_UNKNOWN_OPCODE,
         OnpError::InvalidMagic(..) | OnpError::UnsupportedVersion { .. } => ONP_ERR_FRAME_CORRUPT,
@@ -102,6 +104,51 @@ pub extern "C" fn onp_session_destroy(session: *mut OnpSession) {
     }));
 }
 
+/// Generates a host key pair. Both buffers must hold 32 bytes.
+/// Keep the secret key on the server and give the public key to clients.
+#[no_mangle]
+pub extern "C" fn onp_host_key_generate(out_secret: *mut u8, out_public: *mut u8) -> i32 {
+    if out_secret.is_null() || out_public.is_null() {
+        return ONP_ERR_NULL_PTR;
+    }
+    match catch_unwind(HostKeyPair::generate) {
+        Ok(pair) => {
+            unsafe {
+                ptr::copy_nonoverlapping(pair.secret.as_ptr(), out_secret, HOST_KEY_SIZE);
+                ptr::copy_nonoverlapping(pair.public.as_ptr(), out_public, HOST_KEY_SIZE);
+            }
+            ONP_OK
+        }
+        Err(_) => ONP_ERR_GENERIC,
+    }
+}
+
+/// SERVER: Sets the 32-byte secret host key used to sign the handshake.
+/// Must be called before processing the SYN.
+#[no_mangle]
+pub extern "C" fn onp_session_set_host_key(session: *mut OnpSession, secret_key: *const u8) -> i32 {
+    if session.is_null() || secret_key.is_null() {
+        return ONP_ERR_NULL_PTR;
+    }
+    let s = unsafe { &mut *session };
+    let key = unsafe { *(secret_key as *const [u8; HOST_KEY_SIZE]) };
+    catch_unwind(AssertUnwindSafe(move || s.set_host_key(&key).map_or_else(map_error, |_| ONP_OK)))
+        .unwrap_or(ONP_ERR_GENERIC)
+}
+
+/// CLIENT: Sets the server's 32-byte public host key. The handshake then fails unless the
+/// server holds the matching secret key. Must be called before creating the SYN.
+#[no_mangle]
+pub extern "C" fn onp_session_set_pinned_host_key(session: *mut OnpSession, public_key: *const u8) -> i32 {
+    if session.is_null() || public_key.is_null() {
+        return ONP_ERR_NULL_PTR;
+    }
+    let s = unsafe { &mut *session };
+    let key = unsafe { *(public_key as *const [u8; HOST_KEY_SIZE]) };
+    catch_unwind(AssertUnwindSafe(move || s.set_pinned_host_key(&key).map_or_else(map_error, |_| ONP_OK)))
+        .unwrap_or(ONP_ERR_GENERIC)
+}
+
 /// CLIENT STEP 1: Generates the HANDSHAKE_SYN frame to initiate connection.
 ///
 /// If out_buf is NULL or out_capacity is too small, writes the required length to *out_len
@@ -156,7 +203,7 @@ pub extern "C" fn onp_session_process_handshake_syn(
     }
 
     // Processing the SYN consumes the ephemeral key, so check the capacity first.
-    let required = ENVELOPE_HEADER_SIZE + HandshakeAck::SIZE;
+    let required = unsafe { &*session }.handshake_ack_size();
     if out_ack.is_null() || out_capacity < required {
         unsafe { *out_len = required };
         return ONP_ERR_BUFFER_TOO_SMALL;
@@ -399,6 +446,38 @@ mod tests {
         // Clean up
         onp_session_destroy(client);
         onp_session_destroy(server);
+    }
+
+    #[test]
+    fn test_ffi_host_key_verification() {
+        let (mut secret, mut public) = ([0u8; 32], [0u8; 32]);
+        assert_eq!(onp_host_key_generate(secret.as_mut_ptr(), public.as_mut_ptr()), ONP_OK);
+
+        for (sign, expected) in [(true, ONP_OK), (false, ONP_ERR_HOST_VERIFICATION)] {
+            let client = onp_session_new_client();
+            let server = onp_session_new_server();
+            assert_eq!(onp_session_set_pinned_host_key(client, public.as_ptr()), ONP_OK);
+            if sign {
+                assert_eq!(onp_session_set_host_key(server, secret.as_ptr()), ONP_OK);
+            }
+            let (mut syn, mut ack) = ([0u8; 256], [0u8; 256]);
+            let (mut syn_len, mut ack_len) = (0usize, 0usize);
+            onp_session_create_handshake_syn(client, syn.as_mut_ptr(), syn.len(), &mut syn_len);
+
+            // The reported size matches the frame, signed or not.
+            onp_session_process_handshake_syn(server, syn.as_ptr(), syn_len, ptr::null_mut(), 0, &mut ack_len);
+            let required = ack_len;
+            assert_eq!(required, if sign { 120 } else { 56 });
+            assert_eq!(
+                onp_session_process_handshake_syn(server, syn.as_ptr(), syn_len, ack.as_mut_ptr(), required, &mut ack_len),
+                ONP_OK
+            );
+            assert_eq!(ack_len, required);
+            assert_eq!(onp_session_process_handshake_ack(client, ack.as_ptr(), ack_len), expected);
+            assert_eq!(onp_session_is_established(client), sign as i32);
+            onp_session_destroy(client);
+            onp_session_destroy(server);
+        }
     }
 
     #[test]

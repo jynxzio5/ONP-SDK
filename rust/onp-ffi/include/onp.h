@@ -46,6 +46,7 @@ extern "C" {
 #define ONP_ERR_FRAME_CORRUPT       -7
 #define ONP_ERR_SEQUENCE_EXHAUSTED  -8
 #define ONP_ERR_FRAME_TOO_LARGE     -9
+#define ONP_ERR_HOST_VERIFICATION   -10
 #define ONP_ERR_GENERIC             -99
 
 /* Wire Protocol Constants */
@@ -56,6 +57,7 @@ extern "C" {
 #define ONP_NONCE_SIZE              12
 #define ONP_MAC_TAG_SIZE            16
 #define ONP_OVERHEAD_SIZE           38
+#define ONP_HOST_KEY_SIZE           32
 #define ONP_MAX_FRAME_PAYLOAD_SIZE  (16 * 1024 * 1024)
 
 /* Standard Logical Application Opcodes */
@@ -122,6 +124,25 @@ ONP_API int32_t onp_session_is_established(const OnpSession* session);
  * and deallocates memory.
  */
 ONP_API void onp_session_destroy(OnpSession* session);
+
+/**
+ * Generates an Ed25519 host key pair. Both buffers must hold ONP_HOST_KEY_SIZE bytes.
+ * Keep the secret key on the server and give the public key to clients.
+ */
+ONP_API int32_t onp_host_key_generate(uint8_t* out_secret, uint8_t* out_public);
+
+/**
+ * [SERVER] Signs the handshake with this secret host key (ONP_HOST_KEY_SIZE bytes).
+ * Call before onp_session_process_handshake_syn. The ACK frame grows to 120 bytes.
+ */
+ONP_API int32_t onp_session_set_host_key(OnpSession* session, const uint8_t* secret_key);
+
+/**
+ * [CLIENT] Requires the server to hold the host key matching this public key
+ * (ONP_HOST_KEY_SIZE bytes). Call before onp_session_create_handshake_syn.
+ * Without it, the server is not authenticated and the connection can be intercepted.
+ */
+ONP_API int32_t onp_session_set_pinned_host_key(OnpSession* session, const uint8_t* public_key);
 
 /**
  * [CLIENT STEP 1]
@@ -193,6 +214,7 @@ ONP_API int32_t onp_session_process_handshake_syn(
  *   ONP_ERR_NULL_PTR if session or in_ack is NULL
  *   ONP_ERR_INVALID_STATE if client is not in SynSent state
  *   ONP_ERR_CRYPTO_FAILED if key exchange fails
+ *   ONP_ERR_HOST_VERIFICATION if a host key is pinned and the server did not prove it holds it
  */
 ONP_API int32_t onp_session_process_handshake_ack(
     OnpSession* session,

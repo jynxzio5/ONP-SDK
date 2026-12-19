@@ -40,6 +40,7 @@ Comprehensive technical guides and RFC specifications are available in the [`doc
 - [Go Integration Guide](docs/03-guides/golang-integration.md)
 - [Multi-Platform Deployment Guide](docs/03-guides/platforms.md)
 - [Universal ONP Wire Tunnel Guide](docs/03-guides/universal-wire-tunnel.md)
+- [Verifying the Server](docs/03-guides/server-verification.md)
 - [Error Handling & Resilience](docs/03-guides/error-handling.md)
 - [Performance & Overhead Benchmarks](docs/04-benchmarks/performance-comparison.md)
 - [Frequently Asked Questions (FAQ)](docs/05-faq.md)
@@ -71,7 +72,7 @@ ONP neutralizes this vector via cryptographically seeded opcode permutation:
 
 ### 3. Ephemeral Forward Secrecy & Mutual Verification
 - **Perfect Forward Secrecy (PFS)**: Each session generates dynamic Curve25519 keypairs in RAM. Master secrets are derived via HKDF-SHA256 and never written to disk.
-- **Ed25519 Host Key Verification**: During the connection handshake, the server signs a 96-byte transcript `[ClientPub || ClientNonce || ServerPub || ServerNonce]` using its private host identity key. The client verifies this signature before session keys are active, rendering Man-in-the-Middle (MitM) proxies, TLS splitters, and spoofed endpoints immediately non-functional.
+- **Ed25519 Host Key Verification (opt-in)**: When the server is given a host key, it signs a 96-byte transcript `[ClientPub || ClientNonce || ServerPub || ServerNonce]` using its private host identity key. A client that pins the server's public key verifies this signature before session keys are active and rejects relays and spoofed endpoints. **Without a pinned key the server is not authenticated**, and an active attacker can intercept the connection. See [Verifying the Server](docs/03-guides/server-verification.md).
 - **Memory Zeroization**: Calling session teardown explicitly scrubs ephemeral keys and state vectors from memory, preventing memory-dump recovery.
 
 ### 4. Anti-Replay Sliding Window

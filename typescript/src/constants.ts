@@ -8,6 +8,8 @@ export const ENVELOPE_HEADER_SIZE = 8;
 export const NONCE_SIZE = 12;
 export const MAC_TAG_SIZE = 16;
 export const PUBLIC_KEY_SIZE = 32;
+export const HOST_KEY_SIZE = 32;
+export const HOST_SIGNATURE_SIZE = 64;
 export const HANDSHAKE_NONCE_SIZE = 16;
 export const MAX_FRAME_PAYLOAD_SIZE = 16 * 1024 * 1024; // 16 MiB
 

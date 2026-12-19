@@ -1,6 +1,7 @@
 import test from 'node:test';
 import * as assert from 'node:assert';
 import * as net from 'node:net';
+import * as crypto from 'node:crypto';
 import { once } from 'node:events';
 import {
   EnvelopeHeader,
@@ -10,6 +11,8 @@ import {
   OnpSession,
   createOnpServer,
   connectOnp,
+  generateHostKeyPair,
+  importHostSecretKey,
 } from '../index';
 
 test('EnvelopeHeader: encode and decode', () => {
@@ -201,5 +204,81 @@ test('connectOnp: rejects when the server replies with malformed data', { timeou
   const port = (server.address() as net.AddressInfo).port;
 
   await assert.rejects(connectOnp('127.0.0.1', port), /Invalid protocol magic/);
+  server.close();
+});
+
+test('Host key: verifies the server and rejects wrong or missing signatures', () => {
+  const host = generateHostKeyPair();
+  const handshake = (client: OnpSession, server: OnpSession) =>
+    client.processHandshakeAck(server.processHandshakeSyn(client.createHandshakeSyn()));
+  const pinned = () => new OnpSession('client', { pinnedHostKey: host.publicKey });
+
+  const client = pinned();
+  const server = new OnpSession('server', { hostKey: host.secretKey });
+  handshake(client, server);
+  const frame = client.encryptPacket(LogicalOpcode.SysPing, Buffer.from('ok'));
+  assert.strictEqual(server.decryptPacket(frame).data.toString(), 'ok');
+
+  const wrong = pinned();
+  assert.throws(
+    () => handshake(wrong, new OnpSession('server', { hostKey: generateHostKeyPair().secretKey })),
+    /does not match the pinned host key/
+  );
+  assert.strictEqual(wrong.isEstablished(), false);
+
+  const unsigned = pinned();
+  assert.throws(() => handshake(unsigned, new OnpSession('server')), /did not sign the handshake/);
+  assert.strictEqual(unsigned.isEstablished(), false);
+
+  // A client without a pinned key still connects to a signing server.
+  handshake(new OnpSession('client'), new OnpSession('server', { hostKey: host.secretKey }));
+});
+
+test('Host key: a relay cannot reuse a genuine signature', () => {
+  const host = generateHostKeyPair();
+  const client = new OnpSession('client', { pinnedHostKey: host.publicKey });
+  const syn = client.createHandshakeSyn();
+
+  const server = new OnpSession('server', { hostKey: host.secretKey });
+  const genuine = server.processHandshakeSyn(new OnpSession('client').createHandshakeSyn());
+  assert.throws(() => client.processHandshakeAck(genuine), /does not match/);
+
+  const forged = Buffer.concat([
+    new OnpSession('server').processHandshakeSyn(syn),
+    genuine.subarray(genuine.length - 64),
+  ]);
+  forged.writeUInt32LE(112, 4);
+  assert.throws(() => client.processHandshakeAck(forged), /does not match/);
+  assert.strictEqual(client.isEstablished(), false);
+});
+
+test('Host key: invalid options fail instead of disabling verification', async () => {
+  const missing = { pinnedHostKey: undefined };
+  assert.throws(() => new OnpSession('client', missing), /32-byte/);
+  await assert.rejects(connectOnp('127.0.0.1', 1, missing), /32-byte/);
+  assert.throws(() => createOnpServer(() => {}, { hostKey: Buffer.alloc(31) }), /32-byte/);
+  assert.throws(() => new OnpSession('server', { pinnedHostKey: Buffer.alloc(32) }), /only valid for a client/);
+});
+
+test('Host key: signature matches the Rust test vector', () => {
+  const transcript = Buffer.from(Array.from({ length: 96 }, (_, i) => i));
+  const signature = crypto.sign(null, transcript, importHostSecretKey(Buffer.alloc(32, 7)));
+  assert.strictEqual(signature.toString('hex'), '0a7dc1c9f653c02d6965919a4869b66d188fc0c01e325b9f0490794020a061bfffd48dfcc3013dd21d64dc3582e84b9a507974360c0b57d218d792ffa5d03509');
+});
+
+test('Host key: live TCP connection verifies the server', { timeout: 5000 }, async () => {
+  const host = generateHostKeyPair();
+  const server = createOnpServer(() => {}, { hostKey: host.secretKey });
+  await new Promise<void>((res) => server.listen(0, '127.0.0.1', () => res()));
+  const port = (server.address() as net.AddressInfo).port;
+
+  const client = await connectOnp('127.0.0.1', port, { pinnedHostKey: host.publicKey });
+  assert.strictEqual(client.session.isEstablished(), true);
+  client.close();
+
+  await assert.rejects(
+    connectOnp('127.0.0.1', port, { pinnedHostKey: generateHostKeyPair().publicKey }),
+    /does not match the pinned host key/
+  );
   server.close();
 });

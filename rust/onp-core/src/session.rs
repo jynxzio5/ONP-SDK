@@ -1,13 +1,15 @@
 //! Session lifecycle, cryptographic handshake state machine, and anti-replay protection.
 
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use rand::rngs::OsRng;
 use rand::RngCore;
 
 use crate::constants::{
-    flags, ENVELOPE_HEADER_SIZE, HANDSHAKE_NONCE_SIZE, LogicalOpcode, MAC_TAG_SIZE, NONCE_SIZE,
+    flags, ENVELOPE_HEADER_SIZE, HANDSHAKE_NONCE_SIZE, HOST_KEY_SIZE, HOST_SIGNATURE_SIZE,
+    LogicalOpcode, MAC_TAG_SIZE, NONCE_SIZE,
 };
 use crate::crypto::{
-    decrypt_aead, derive_session_keys, encrypt_aead, KeyExchange,
+    decrypt_aead, derive_session_keys, encrypt_aead, handshake_transcript, KeyExchange,
 };
 use crate::errors::{OnpError, OnpResult};
 use crate::framing::{construct_nonce, extract_sequence, EnvelopeHeader};
@@ -110,6 +112,8 @@ pub struct OnpSession {
     replay_window: AntiReplayWindow,
     opcode_table: Option<OpcodeTable>,
     epoch: u32,
+    host_key: Option<SigningKey>,
+    pinned_host_key: Option<VerifyingKey>,
 }
 
 impl OnpSession {
@@ -129,6 +133,8 @@ impl OnpSession {
             replay_window: AntiReplayWindow::new(),
             opcode_table: None,
             epoch: rand::random(),
+            host_key: None,
+            pinned_host_key: None,
         }
     }
 
@@ -148,7 +154,44 @@ impl OnpSession {
             replay_window: AntiReplayWindow::new(),
             opcode_table: None,
             epoch: rand::random(),
+            host_key: None,
+            pinned_host_key: None,
         }
+    }
+
+    /// SERVER: Signs the handshake with this Ed25519 host key so clients can verify the server.
+    /// Must be called before processing the SYN.
+    pub fn set_host_key(&mut self, secret: &[u8; HOST_KEY_SIZE]) -> OnpResult<()> {
+        if self.role != SessionRole::Server || self.state != SessionState::Uninitialized {
+            return Err(OnpError::HandshakeStateError {
+                state: "HostKeyRequiresNewServerSession",
+                flags: 0,
+            });
+        }
+        self.host_key = Some(SigningKey::from_bytes(secret));
+        Ok(())
+    }
+
+    /// CLIENT: Requires the server to prove that it holds the matching host key.
+    /// Without a pinned key the server is not authenticated, and an active attacker
+    /// can intercept the connection. Must be called before creating the SYN.
+    pub fn set_pinned_host_key(&mut self, public: &[u8; HOST_KEY_SIZE]) -> OnpResult<()> {
+        if self.role != SessionRole::Client || self.state != SessionState::Uninitialized {
+            return Err(OnpError::HandshakeStateError {
+                state: "PinnedHostKeyRequiresNewClientSession",
+                flags: 0,
+            });
+        }
+        let key = VerifyingKey::from_bytes(public)
+            .map_err(|_| OnpError::HostVerificationFailed("pinned host key is not valid"))?;
+        self.pinned_host_key = Some(key);
+        Ok(())
+    }
+
+    /// Returns the size of the HANDSHAKE_ACK frame this session will produce.
+    pub fn handshake_ack_size(&self) -> usize {
+        let signature = if self.host_key.is_some() { HOST_SIGNATURE_SIZE } else { 0 };
+        ENVELOPE_HEADER_SIZE + HandshakeAck::SIZE + signature
     }
 
     /// Returns true if the session handshake is established and ready for encrypted traffic.
@@ -228,7 +271,11 @@ impl OnpSession {
             server_nonce: self.local_nonce,
         };
 
-        let ack_payload = ack.encode();
+        let mut ack_payload = ack.encode().to_vec();
+        if let Some(host_key) = &self.host_key {
+            let signature = host_key.sign(&handshake_transcript(&syn, &ack));
+            ack_payload.extend_from_slice(&signature.to_bytes());
+        }
         let ack_header = EnvelopeHeader::new(flags::HANDSHAKE_ACK, ack_payload.len() as u32);
 
         let mut frame = Vec::with_capacity(ENVELOPE_HEADER_SIZE + ack_payload.len());
@@ -257,6 +304,26 @@ impl OnpSession {
 
         let ack_payload = &ack_frame[ENVELOPE_HEADER_SIZE..];
         let ack = HandshakeAck::decode(ack_payload)?;
+
+        // Verify the server before any key material is derived.
+        if let Some(pinned) = &self.pinned_host_key {
+            let client_public_key = self
+                .key_exchange
+                .as_ref()
+                .ok_or_else(|| OnpError::KeyExchangeFailed("Client key exchange already consumed".into()))?
+                .public_key;
+            let syn = HandshakeSyn {
+                client_public_key,
+                client_nonce: self.local_nonce,
+            };
+            let signature = ack_payload
+                .get(HandshakeAck::SIZE..HandshakeAck::SIZE + HOST_SIGNATURE_SIZE)
+                .and_then(|bytes| Signature::from_slice(bytes).ok())
+                .ok_or(OnpError::HostVerificationFailed("server did not sign the handshake"))?;
+            pinned
+                .verify_strict(&handshake_transcript(&syn, &ack), &signature)
+                .map_err(|_| OnpError::HostVerificationFailed("signature does not match the pinned host key"))?;
+        }
         self.peer_nonce = ack.server_nonce;
 
         let kx = self.key_exchange.take().ok_or_else(|| {
@@ -413,6 +480,8 @@ impl OnpSession {
         self.local_nonce.fill(0);
         self.peer_nonce.fill(0);
         self.key_exchange = None;
+        self.host_key = None;
+        self.pinned_host_key = None;
         self.opcode_table = None;
         self.state = SessionState::Uninitialized;
     }

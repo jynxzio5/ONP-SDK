@@ -3,9 +3,43 @@
  */
 
 import * as crypto from 'crypto';
-import { HANDSHAKE_NONCE_SIZE, NONCE_SIZE, PUBLIC_KEY_SIZE } from './constants';
+import { HANDSHAKE_NONCE_SIZE, HOST_KEY_SIZE, NONCE_SIZE, PUBLIC_KEY_SIZE } from './constants';
 
 const X25519_SPKI_PREFIX = Buffer.from('302a300506032b656e032100', 'hex');
+const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
+const ED25519_PKCS8_PREFIX = Buffer.from('302e020100300506032b657004220420', 'hex');
+
+/** Long-term Ed25519 server identity. Keep secretKey on the server and give publicKey to clients. */
+export interface HostKeyPair {
+  secretKey: Buffer;
+  publicKey: Buffer;
+}
+
+function rawKey(key: Uint8Array, name: string): Buffer {
+  if (!(key instanceof Uint8Array) || key.length !== HOST_KEY_SIZE) {
+    throw new Error(`${name} must be a ${HOST_KEY_SIZE}-byte Uint8Array`);
+  }
+  return Buffer.from(key);
+}
+
+export function importHostSecretKey(secretKey: Uint8Array): crypto.KeyObject {
+  const der = Buffer.concat([ED25519_PKCS8_PREFIX, rawKey(secretKey, 'Host secret key')]);
+  return crypto.createPrivateKey({ key: der, format: 'der', type: 'pkcs8' });
+}
+
+export function importHostPublicKey(publicKey: Uint8Array): crypto.KeyObject {
+  const der = Buffer.concat([ED25519_SPKI_PREFIX, rawKey(publicKey, 'Host public key')]);
+  return crypto.createPublicKey({ key: der, format: 'der', type: 'spki' });
+}
+
+/** Generates a host key pair. The raw 32-byte keys work with the Rust and C libraries too. */
+export function generateHostKeyPair(): HostKeyPair {
+  const secretKey = crypto.randomBytes(HOST_KEY_SIZE);
+  const spki = crypto
+    .createPublicKey(importHostSecretKey(secretKey))
+    .export({ type: 'spki', format: 'der' });
+  return { secretKey, publicKey: Buffer.from(spki.subarray(spki.length - HOST_KEY_SIZE)) };
+}
 
 export interface SessionKeys {
   clientWriteKey: Buffer;

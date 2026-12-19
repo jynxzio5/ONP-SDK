@@ -7,6 +7,7 @@ import {
   ENVELOPE_HEADER_SIZE,
   Flags,
   HANDSHAKE_NONCE_SIZE,
+  HOST_SIGNATURE_SIZE,
   LogicalOpcode,
   MAC_TAG_SIZE,
   NONCE_SIZE,
@@ -15,6 +16,8 @@ import {
   decryptAead,
   deriveSessionKeys,
   encryptAead,
+  importHostPublicKey,
+  importHostSecretKey,
   KeyExchange,
   SessionKeys,
 } from './crypto';
@@ -24,6 +27,17 @@ import { ApplicationPacket, HandshakeAck, HandshakeSyn } from './packet';
 
 export type SessionRole = 'client' | 'server';
 export type SessionState = 'uninitialized' | 'syn_sent' | 'established';
+
+export interface SessionOptions {
+  /** SERVER: 32-byte secret host key used to sign the handshake. */
+  hostKey?: Uint8Array;
+  /**
+   * CLIENT: the server's 32-byte public host key. The handshake fails unless the server
+   * holds the matching secret key. Without it, the server is not authenticated and an
+   * active attacker can intercept the connection.
+   */
+  pinnedHostKey?: Uint8Array;
+}
 
 export class AntiReplayWindow {
   private maxSequence: bigint = 0n;
@@ -98,8 +112,22 @@ export class OnpSession {
   private opcodeTable: OpcodeTable | null = null;
   private epoch: number = crypto.randomBytes(4).readUInt32LE(0);
 
-  constructor(role: SessionRole) {
+  private hostKey: crypto.KeyObject | null = null;
+  private pinnedHostKey: crypto.KeyObject | null = null;
+
+  constructor(role: SessionRole, options: SessionOptions = {}) {
     this.role = role;
+
+    // Test for the property, not its value: an undefined key, such as a missing setting,
+    // must fail instead of silently turning verification off.
+    if ('hostKey' in options) {
+      if (role !== 'server') throw new Error('hostKey is only valid for a server session');
+      this.hostKey = importHostSecretKey(options.hostKey as Uint8Array);
+    }
+    if ('pinnedHostKey' in options) {
+      if (role !== 'client') throw new Error('pinnedHostKey is only valid for a client session');
+      this.pinnedHostKey = importHostPublicKey(options.pinnedHostKey as Uint8Array);
+    }
   }
 
   public isEstablished(): boolean {
@@ -157,7 +185,11 @@ export class OnpSession {
     this.state = 'established';
 
     const ack = new HandshakeAck(serverPublicKey, this.localNonce);
-    const ackPayload = ack.encode();
+    let ackPayload = ack.encode();
+    if (this.hostKey) {
+      const transcript = Buffer.concat([syn.encode(), ackPayload]);
+      ackPayload = Buffer.concat([ackPayload, crypto.sign(null, transcript, this.hostKey)]);
+    }
     const ackHeader = new EnvelopeHeader(Flags.HANDSHAKE_ACK, ackPayload.length);
 
     return Buffer.concat([Buffer.from(ackHeader.encode()), ackPayload]);
@@ -178,11 +210,24 @@ export class OnpSession {
 
     const ackPayload = ackFrame.subarray(ENVELOPE_HEADER_SIZE);
     const ack = HandshakeAck.decode(ackPayload);
-    this.peerNonce = ack.serverNonce;
 
     if (!this.keyExchange) {
       throw new Error('Client key exchange already consumed');
     }
+
+    // Verify the server before any key material is derived.
+    if (this.pinnedHostKey) {
+      const signature = ackPayload.subarray(HandshakeAck.SIZE, HandshakeAck.SIZE + HOST_SIGNATURE_SIZE);
+      if (signature.length !== HOST_SIGNATURE_SIZE) {
+        throw new Error('Host verification failed: server did not sign the handshake');
+      }
+      const syn = new HandshakeSyn(this.keyExchange.publicKey, this.localNonce);
+      const transcript = Buffer.concat([syn.encode(), ack.encode()]);
+      if (!crypto.verify(null, transcript, this.pinnedHostKey, signature)) {
+        throw new Error('Host verification failed: signature does not match the pinned host key');
+      }
+    }
+    this.peerNonce = ack.serverNonce;
 
     const sharedSecret = this.keyExchange.computeSharedSecret(ack.serverPublicKey);
     this.keyExchange = null; // Erase ephemeral private key immediately
@@ -294,6 +339,8 @@ export class OnpSession {
     this.localNonce.fill(0);
     this.peerNonce.fill(0);
     this.keyExchange = null;
+    this.hostKey = null;
+    this.pinnedHostKey = null;
     this.opcodeTable = null;
     this.state = 'uninitialized';
   }
