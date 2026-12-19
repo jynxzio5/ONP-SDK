@@ -163,8 +163,8 @@ Every ONP packet is structured into a strictly packed binary layout without dyna
 ### Framing Fields:
 - **Magic (2 Bytes)**: ASCII `ON` (`0x4F`, `0x4E`) identifying ONP framing.
 - **Version (1 Byte)**: Current protocol specification version (`0x01`).
-- **Flags (1 Byte)**: Bitmask controlling frame semantics (`HANDSHAKE_SYN = 0x01`, `HANDSHAKE_ACK = 0x02`, `ENCRYPTED = 0x04`, `COMPRESSED = 0x08`, `ERROR = 0x80`).
-- **Payload Length (4 Bytes)**: 32-bit little-endian unsigned integer indicating ciphertext byte length.
+- **Flags (1 Byte)**: Bitmask controlling frame semantics (`HANDSHAKE_SYN = 0x01`, `HANDSHAKE_ACK = 0x02`, `COMPRESSED = 0x04`, `ENCRYPTED = 0x08`, `HEARTBEAT = 0x10`, `ERROR = 0x20`, `TERMINATE = 0x80`).
+- **Payload Length (4 Bytes)**: 32-bit little-endian unsigned integer giving the number of bytes after the 8-byte envelope. For encrypted frames this covers the nonce, ciphertext, and tag.
 - **Nonce (12 Bytes)**: 96-bit sequence number preventing replay and reordering attacks.
 - **Ciphertext**: Authenticated encrypted payload containing the 2-byte polymorphic opcode and application data.
 - **Poly1305 Tag (16 Bytes)**: Cryptographic message authentication code verifying wire integrity.
