@@ -48,7 +48,7 @@ An ONP connection progresses through discrete states to guarantee that unauthent
 
 ### 3. `ACTIVE`
 - Both peers hold derived `ClientKey`, `ServerKey`, and `OpcodeSeed`.
-- All transmitted frames must have `Flags::ENCRYPTED = 0x04`.
+- All transmitted frames must have `Flags::ENCRYPTED = 0x08`.
 - Every incoming frame is checked against the **Anti-Replay Sliding Window** before attempting decryption.
 - Polymorphic opcode mapping is active.
 

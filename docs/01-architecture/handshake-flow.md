@@ -72,16 +72,18 @@ $$\text{SharedSecret} = \text{X25519}(\text{PrivateKey}, \text{PeerPublicKey})$$
 
 A unified salt is constructed from both nonces:
 
-$$\text{Salt} = C_{\text{nonce}} \oplus S_{\text{nonce}}$$
+$$\text{Salt} = C_{\text{nonce}} \,\|\, S_{\text{nonce}}$$
 
 The session keys are derived using **HKDF-SHA256 (RFC 5869)**:
 
 ```text
 PRK = HKDF-Extract(Salt, SharedSecret)
 
-ClientKey  (32 Bytes) = HKDF-Expand(PRK, "ONP-V1-CLIENT-TX-KEY", 32)
-ServerKey  (32 Bytes) = HKDF-Expand(PRK, "ONP-V1-SERVER-TX-KEY", 32)
-OpcodeSeed (32 Bytes) = HKDF-Expand(PRK, "ONP-V1-OPCODE-SEED",   32)
+KeyMaterial (96 Bytes) = HKDF-Expand(PRK, "ONP-v1-SESSION-KEYS", 96)
+
+ClientKey  (32 Bytes) = KeyMaterial[0..32]
+ServerKey  (32 Bytes) = KeyMaterial[32..64]
+OpcodeSeed (32 Bytes) = KeyMaterial[64..96]
 ```
 
 - **Directional Separation**: The client encrypts using `ClientKey`; the server encrypts using `ServerKey`. A compromise of one key does not expose the reverse direction.
