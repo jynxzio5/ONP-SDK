@@ -45,13 +45,31 @@ export class OnpSocket extends EventEmitter {
         const packet = this.session.decryptPacket(frame);
         this.emit('packet', packet);
       } catch (err) {
-        this.emit('error', err);
+        this.reportError(err);
       }
     });
 
-    this.socket.on('data', (chunk) => this.parser.feed(chunk));
+    this.socket.on('data', (chunk) => {
+      try {
+        this.parser.feed(chunk);
+      } catch (err) {
+        // A bad header means the stream can no longer be split into frames.
+        this.socket.destroy();
+        this.reportError(err);
+      }
+    });
     this.socket.on('close', (hadError) => this.emit('close', hadError));
-    this.socket.on('error', (err) => this.emit('error', err));
+    this.socket.on('error', (err) => this.reportError(err));
+  }
+
+  /**
+   * Emits 'error' only when someone is listening. Node throws on an unhandled
+   * 'error' event, which would let a remote peer terminate the process.
+   */
+  private reportError(err: unknown): void {
+    if (this.listenerCount('error') > 0) {
+      this.emit('error', err);
+    }
   }
 
   public sendPacket(opcode: LogicalOpcode, payload: Uint8Array): void {
@@ -89,6 +107,7 @@ export async function connectOnp(host: string, port: number): Promise<OnpSocket>
         session.processHandshakeAck(frame);
         parser.off('frame', onHandshakeFrame);
         socket.off('data', onData);
+        socket.off('error', reject);
 
         const onpSocket = new OnpSocket(socket, session);
         resolve(onpSocket);
@@ -98,7 +117,14 @@ export async function connectOnp(host: string, port: number): Promise<OnpSocket>
       }
     };
 
-    const onData = (chunk: Buffer) => parser.feed(chunk);
+    const onData = (chunk: Buffer) => {
+      try {
+        parser.feed(chunk);
+      } catch (err) {
+        socket.destroy();
+        reject(err);
+      }
+    };
     parser.on('frame', onHandshakeFrame);
     socket.on('data', onData);
   });
@@ -114,6 +140,10 @@ export function createOnpServer(
     const session = new OnpSession('server');
     const parser = new OnpStreamParser();
 
+    // Without a listener, a connection reset during the handshake would be thrown.
+    const onHandshakeError = () => socket.destroy();
+    socket.on('error', onHandshakeError);
+
     const onHandshakeFrame = (frame: Buffer) => {
       try {
         const ackFrame = session.processHandshakeSyn(frame);
@@ -123,13 +153,20 @@ export function createOnpServer(
         socket.off('data', onData);
 
         const onpSocket = new OnpSocket(socket, session);
+        socket.off('error', onHandshakeError);
         onConnection(onpSocket);
       } catch (err) {
         socket.destroy();
       }
     };
 
-    const onData = (chunk: Buffer) => parser.feed(chunk);
+    const onData = (chunk: Buffer) => {
+      try {
+        parser.feed(chunk);
+      } catch (err) {
+        socket.destroy();
+      }
+    };
     parser.on('frame', onHandshakeFrame);
     socket.on('data', onData);
   });
